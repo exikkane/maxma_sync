@@ -20,11 +20,11 @@ class ReturnService
     }
 
     /**
-     * Schedule one MAXMA transaction per approved RMA.
+     * Schedule one MAXMA transaction per completed refund.
      *
      * @param array<string, mixed> $settings
      */
-    public function enqueueApprovedReturns(int $order_id, array $settings): void
+    public function enqueueCompletedReturns(int $order_id, array $settings, ?int $return_id = null): void
     {
         $lock = $this->locks->acquire('returns:' . $order_id, QueueLocks::ENQUEUE_WAIT_SECONDS);
         if ($lock === null) {
@@ -33,29 +33,28 @@ class ReturnService
 
         try {
             $payloads = [];
-            foreach ($this->returns->getApprovedItems($order_id) as $item) {
+            foreach ($this->returns->getCompletedItems($order_id, $return_id) as $item) {
                 $id = (int) $item['return_id'];
                 $payloads[$id] ??= [
-                    'id' => $id,
-                    'executedAt' => (int) $item['timestamp'],
+                    'returnId' => $id,
+                    'executedAt' => TIME,
                     'shopCode' => $settings['maxma_shop_code'] ?? '',
                     'shopName' => $settings['maxma_shop_name'] ?? '',
                     'purchaseId' => $order_id,
                     'items' => [],
-                    'refundAmount' => 0.0,
                 ];
                 $amount = (int) $item['amount'];
                 $payloads[$id]['items'][] = [
                     'sku' => $item['sku'] !== null && $item['sku'] !== '' ? $item['sku'] : (string) $item['product_id'],
                     'itemCount' => $amount,
                 ];
-                $payloads[$id]['refundAmount'] += (float) $item['price'] * $amount;
             }
 
             foreach ($payloads as $id => $payload) {
                 $this->locks->refresh($lock);
                 if (!$this->queue->hasReturn($id, $order_id)) {
-                    $payload['refundAmount'] = fn_format_price($payload['refundAmount']);
+                    // MAXMA derives the refund from the original paid items, including discounts.
+                    $payload['transactionId'] = 'cscart-rma-' . bin2hex(random_bytes(16));
                     $this->queue->add(RequestTypes::APPLY_RETURN, $id, $payload);
                 }
             }

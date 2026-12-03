@@ -2,6 +2,7 @@
 
 use Tygh\Addons\MaxmaSync\Dto\ClientUpdateDto;
 use Tygh\Addons\MaxmaSync\Repository\QueueRepository;
+use Tygh\Addons\MaxmaSync\Repository\UserRepository;
 use Tygh\Addons\MaxmaSync\Service\CartService;
 use Tygh\Addons\MaxmaSync\Service\UsersService;
 use Tygh\Enum\Addons\MaxmaSync\RequestTypes;
@@ -10,6 +11,8 @@ use Tygh\Tygh;
 use Tygh\Enum\OrderStatuses;
 use Tygh\Enum\Addons\MaxmaSync\QueueStatuses;
 use Tygh\Enum\SiteArea;
+use Tygh\Enum\UserTypes;
+use Tygh\Enum\Addons\Rma\ReturnOperationStatuses;
 use Tygh\Addons\MaxmaSync\Service\QueueLocks;
 use Tygh\Addons\MaxmaSync\Service\ReturnService;
 
@@ -26,7 +29,14 @@ function fn_maxma_sync_update_profile($action, $user_data)
     if ($user_id <= 0 || trim($user_data['phone'] ?? '') === '') {
         return;
     }
-    $settings = Registry::get('addons.maxma_sync');
+    $settings = (array) Registry::get('addons.maxma_sync');
+    if ($action === 'add') {
+        (new UsersService($settings))->queueNewClient($user_id, $user_data);
+        return;
+    }
+    if (!(new UserRepository())->isCustomer($user_id)) {
+        return;
+    }
 
     $shop = [
         'shopCode' => $settings['maxma_shop_code'] ?? '',
@@ -35,11 +45,7 @@ function fn_maxma_sync_update_profile($action, $user_data)
 
     $request = ClientUpdateDto::fromArray($user_id, $user_data, $shop);
 
-    $request_type = $action === 'add'
-        ? RequestTypes::NEW_CLIENT
-        : RequestTypes::UPDATE_CLIENT;
-
-    (new QueueRepository())->add($request_type, $user_id, $request->toArray());
+    (new QueueRepository())->add(RequestTypes::UPDATE_CLIENT, $user_id, $request->toArray());
 }
 
 /**
@@ -243,8 +249,39 @@ function fn_maxma_sync_change_order_status_post(
     if (Registry::get('addons.rma.status') === 'A') {
         /** @var ReturnService $service */
         $service = Tygh::$app['addons.maxma_sync.returns'];
-        $service->enqueueApprovedReturns($order_id, (array) Registry::get('addons.maxma_sync'));
+        $service->enqueueCompletedReturns($order_id, (array) Registry::get('addons.maxma_sync'));
     }
+}
+
+/**
+ * Queue only the completed refund saved by the RMA controller.
+ *
+ * @param array<string, mixed> $data
+ * @param array<string, mixed> $changes
+ */
+function fn_maxma_sync_rma_update_details_post(
+    array $data,
+    bool $show_confirmation_page,
+    bool $show_confirmation,
+    mixed $is_refund,
+    array $changes,
+    mixed $confirmed
+): void {
+    if ($show_confirmation_page || $is_refund !== 'Y'
+        || ($changes['status'] ?? null) !== ReturnOperationStatuses::COMPLETED
+    ) {
+        return;
+    }
+
+    $order_id = (int) ($data['change_return_status']['order_id'] ?? 0);
+    $return_id = (int) ($data['change_return_status']['return_id'] ?? 0);
+    if ($order_id <= 0 || $return_id <= 0) {
+        return;
+    }
+
+    /** @var ReturnService $service */
+    $service = Tygh::$app['addons.maxma_sync.returns'];
+    $service->enqueueCompletedReturns($order_id, (array) Registry::get('addons.maxma_sync'), $return_id);
 }
 
 /**
@@ -258,7 +295,7 @@ function fn_maxma_sync_change_order_status_post(
  */
 function fn_maxma_sync_get_user_info(int $user_id, bool $get_profile, ?int $profile_id, array &$user_data): void
 {
-    if (!$user_id || empty($user_data['phone'])) {
+    if (!$user_id || ($user_data['user_type'] ?? '') !== UserTypes::CUSTOMER || empty($user_data['phone'])) {
         return;
     }
     $session = Tygh::$app['session'];

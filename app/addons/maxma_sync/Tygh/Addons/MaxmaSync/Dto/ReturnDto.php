@@ -10,10 +10,10 @@ final class ReturnDto
      * @param list<array{sku: string, itemCount: int}> $items
      */
     public function __construct(
-        private readonly int $id,
+        private readonly string $id,
         private readonly DateTime $executedAt,
         private readonly int $purchaseId,
-        private readonly float $refundAmount,
+        private readonly ?float $refundAmount,
         private readonly string $shopCode,
         private readonly string $shopName,
         private readonly array $items = []
@@ -21,7 +21,7 @@ final class ReturnDto
 
     public function getId(): string
     {
-        return (string) $this->id;
+        return $this->id;
     }
 
     public function getExecutedAt(): DateTime
@@ -34,7 +34,7 @@ final class ReturnDto
         return (string) $this->purchaseId;
     }
 
-    public function getRefundAmount(): float
+    public function getRefundAmount(): ?float
     {
         return $this->refundAmount;
     }

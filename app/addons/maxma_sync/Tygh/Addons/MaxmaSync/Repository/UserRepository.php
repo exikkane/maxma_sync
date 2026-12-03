@@ -2,8 +2,15 @@
 
 namespace Tygh\Addons\MaxmaSync\Repository;
 
+use Tygh\Enum\UserTypes;
+
 class UserRepository
 {
+    public function isCustomer(int $user_id): bool
+    {
+        return db_get_field('SELECT user_type FROM ?:users WHERE user_id = ?i', $user_id) === UserTypes::CUSTOMER;
+    }
+
     /**
      * Получает данные пользователя из кэша Maxma
      *

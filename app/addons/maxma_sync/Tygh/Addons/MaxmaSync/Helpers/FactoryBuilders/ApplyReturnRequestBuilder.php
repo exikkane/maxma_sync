@@ -20,9 +20,11 @@ final class ApplyReturnRequestBuilder implements RequestBuilderInterface
      */
     public function build(array $payload): Model\ApplyReturnRequest
     {
-        if (!isset($payload['id'], $payload['executedAt'], $payload['purchaseId'], $payload['refundAmount'], $payload['items'])
-            || !is_numeric($payload['refundAmount'])
-            || (float) $payload['refundAmount'] < 0
+        $transaction_id = $payload['transactionId'] ?? $payload['id'] ?? null;
+        $refund_amount = $payload['refundAmount'] ?? null;
+        if ((!is_string($transaction_id) && !is_int($transaction_id)) || (string) $transaction_id === ''
+            || !isset($payload['executedAt'], $payload['purchaseId'], $payload['items'])
+            || ($refund_amount !== null && (!is_numeric($refund_amount) || (float) $refund_amount < 0))
             || !is_array($payload['items'])
             || !$payload['items']
         ) {
@@ -41,10 +43,10 @@ final class ApplyReturnRequestBuilder implements RequestBuilderInterface
         }
 
         $return = new ReturnDto(
-            $payload['id'],
+            (string) $transaction_id,
             (new DateTime())->setTimestamp($payload['executedAt']),
             $payload['purchaseId'],
-            (float) $payload['refundAmount'],
+            $refund_amount === null ? null : (float) $refund_amount,
             $payload['shopCode'] ?? 'CS-Cart',
             $payload['shopName'] ?? 'CS-Cart',
             $items
@@ -56,9 +58,11 @@ final class ApplyReturnRequestBuilder implements RequestBuilderInterface
             ->setId($return->getId())
             ->setExecutedAt($return->getExecutedAt())
             ->setPurchaseId($return->getPurchaseId())
-            ->setRefundAmount($return->getRefundAmount())
             ->setShopCode($return->getShopCode())
             ->setShopName($return->getShopName());
+        if ($return->getRefundAmount() !== null) {
+            $transaction->setRefundAmount($return->getRefundAmount());
+        }
 
         $transaction_items = [];
         foreach ($return->getItems() as $item) {

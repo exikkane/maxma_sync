@@ -9,6 +9,7 @@ namespace {
     const DIR_ROOT = '/';
     const TIME = 0;
     const POINTS = 'W';
+    const CONTROLLER_STATUS_DENIED = 3;
 
     function __(string $key, array $params = []): string {}
     function fn_register_hooks(string ...$hooks): void {}

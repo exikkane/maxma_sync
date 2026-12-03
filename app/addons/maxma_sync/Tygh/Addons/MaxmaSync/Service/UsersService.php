@@ -9,7 +9,9 @@ use Tygh\Addons\MaxmaSync\Storage\UserCache;
 use Tygh\Addons\MaxmaSync\Storage\UserSession;
 use Tygh\Addons\MaxmaSync\Repository\QueueRepository;
 use Tygh\Addons\MaxmaSync\Repository\UserRepository;
+use Tygh\Enum\Addons\MaxmaSync\QueueStatuses;
 use Tygh\Enum\Addons\MaxmaSync\RequestTypes;
+use Tygh\Tygh;
 use CloudLoyalty\Api\Exception\ProcessingException;
 use CloudLoyalty\Api\Exception\TransportException;
 
@@ -135,14 +137,34 @@ class UsersService
      */
     public function queueNewClient(int $user_id, array $user_data): void
     {
-        if ($user_id <= 0 || trim($user_data['phone'] ?? '') === '') {
+        $phone = trim((string) ($user_data['phone'] ?? ''));
+        if ($user_id <= 0 || $phone === '' || !$this->user_repository->isCustomer($user_id)) {
             return;
         }
-        $request = ClientUpdateDto::fromArray($user_id, $user_data, [
-            'shopCode' => $this->settings['maxma_shop_code'] ?? '',
-            'shopName' => $this->settings['maxma_shop_name'] ?? '',
-        ]);
-        $this->queue_repository->add(RequestTypes::NEW_CLIENT, $user_id, $request->toArray());
+
+        /** @var QueueLocks $locks */
+        $locks = Tygh::$app['addons.maxma_sync.locks'];
+        $lock = $locks->acquire('client:' . $user_id, QueueLocks::ENQUEUE_WAIT_SECONDS);
+        if ($lock === null) {
+            $this->logger->error('MAXMA client queue is busy.', ['user_id' => $user_id]);
+            return;
+        }
+        try {
+            if ($this->queue_repository->hasClientCreation(
+                $user_id,
+                $phone,
+                [QueueStatuses::NEW, QueueStatuses::PROCESSING, QueueStatuses::DONE, QueueStatuses::ERROR]
+            )) {
+                return;
+            }
+            $request = ClientUpdateDto::fromArray($user_id, $user_data, [
+                'shopCode' => $this->settings['maxma_shop_code'] ?? '',
+                'shopName' => $this->settings['maxma_shop_name'] ?? '',
+            ]);
+            $this->queue_repository->add(RequestTypes::NEW_CLIENT, $user_id, $request->toArray());
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

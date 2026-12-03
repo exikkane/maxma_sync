@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use JsonException;
 use RuntimeException;
 use Tygh\Addons\MaxmaSync\Repository\QueueRepository;
+use Tygh\Addons\MaxmaSync\Repository\UserRepository;
 use Tygh\Enum\Addons\MaxmaSync\RequestTypes;
 use Tygh\Enum\Addons\MaxmaSync\QueueStatuses;
 use Tygh\Lock\Lock;
@@ -22,13 +23,15 @@ class QueueService
      * @param MaxmaClient|null $client Клиент для работы с Maxma API
      * @param QueueRepository $repository Репозиторий очереди
      * @param MaxmaLogger $logger Логгер
+     * @param UserRepository $users Репозиторий пользователей
      */
     public function __construct(
         private readonly array $settings,
         private readonly QueueLocks $locks,
         ?MaxmaClient $client = null,
         private readonly QueueRepository $repository = new QueueRepository(),
-        private readonly MaxmaLogger $logger = new MaxmaLogger()
+        private readonly MaxmaLogger $logger = new MaxmaLogger(),
+        private readonly UserRepository $users = new UserRepository()
     )
     {
         $this->client = $client ?? new MaxmaClient($this->settings);
@@ -109,6 +112,17 @@ class QueueService
                 throw new InvalidArgumentException('Invalid MAXMA queue job.');
             }
 
+            if (in_array($method, [RequestTypes::NEW_CLIENT, RequestTypes::UPDATE_CLIENT], true)) {
+                $user_id = (int) $item['entity_id'];
+                $phone = trim((string) ($payload['client']['phoneNumber'] ?? ''));
+                if (!$this->users->isCustomer($user_id)
+                    || ($method === RequestTypes::NEW_CLIENT && $this->repository->hasClientCreation($user_id, $phone, [QueueStatuses::DONE]))
+                ) {
+                    $this->repository->updateStatus($id, QueueStatuses::SUPERSEDED);
+                    return true;
+                }
+            }
+
             if (in_array($method, [RequestTypes::CONFIRM_ORDER, RequestTypes::CANCEL_ORDER], true)) {
                 $order_id = (int) ($payload['orderId'] ?? 0);
                 $intent = $this->repository->latestTerminalIntent($order_id);
@@ -129,9 +143,11 @@ class QueueService
 
             $already_returned = false;
             if ($method === RequestTypes::APPLY_RETURN) {
-                $return_id = (int) ($payload['id'] ?? 0);
-                if ($return_id <= 0) {
-                    throw new InvalidArgumentException('Missing MAXMA return ID.');
+                $return_id = (int) ($payload['returnId'] ?? 0);
+                if ($return_id <= 0 || !is_string($payload['transactionId'] ?? null) || $payload['transactionId'] === '') {
+                    $this->repository->updateStatus($id, QueueStatuses::ERROR);
+                    $this->logger->error('Legacy MAXMA return requires reconciliation.', ['queue_id' => $id]);
+                    return false;
                 }
                 $already_returned = $this->repository->hasReturn($return_id, (int) $payload['purchaseId'], QueueStatuses::DONE);
             }

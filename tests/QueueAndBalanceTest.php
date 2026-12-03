@@ -16,11 +16,78 @@ use Tygh\Addons\MaxmaSync\Service\QueueService;
 use Tygh\Addons\MaxmaSync\Service\QueueLocks;
 use Tygh\Lock\Factory;
 use Tygh\Lock\Lock;
+use Tygh\Tygh;
 use Tygh\Addons\MaxmaSync\Service\UsersService;
 use Tygh\Addons\MaxmaSync\Storage\UserCache;
 
 final class QueueAndBalanceTest extends TestCase
 {
+    public function testMissingBalanceAndHistoryEnqueueOnlyOneClientCreation(): void
+    {
+        require_once __DIR__ . '/fixtures/Registry.php';
+        $phone = '+79990000000';
+        $repo = $this->createMock(QueueRepository::class);
+        $repo->expects(self::exactly(2))->method('hasClientCreation')
+            ->with(10, $phone, ['new', 'processing', 'done', 'error'])->willReturnOnConsecutiveCalls(false, true);
+        $repo->expects(self::once())->method('add')->with('newClient', 10, self::anything())->willReturn(1);
+        $users = $this->createMock(UserRepository::class);
+        $users->method('isCustomer')->with(10)->willReturn(true);
+        $client = $this->createMock(MaxmaClient::class);
+        $missing = new ProcessingException('missing customer', ProcessingException::ERR_CLIENT_NOT_FOUND);
+        $client->method('getBalance')->willThrowException($missing);
+        $client->method('getBonusHistory')->willThrowException($missing);
+
+        $lock = $this->createMock(Lock::class);
+        $lock->method('acquire')->willReturn(true);
+        $factory = $this->createMock(Factory::class);
+        $factory->expects(self::exactly(2))->method('createLock')->with('maxma_sync:client:10', 60.0)->willReturn($lock);
+        Tygh::$app['addons.maxma_sync.locks'] = new QueueLocks($factory);
+        $session = [];
+        $service = new UsersService([], $session, $client, $repo, $users, null, null, $this->createMock(MaxmaLogger::class));
+        try {
+            $service->fetchUserBonusesData(10, ['phone' => $phone], UsersService::BALANCE_CACHE_KEY);
+            $service->fetchUserBonusesData(10, ['phone' => $phone], UsersService::HISTORY_CACHE_KEY);
+        } finally {
+            unset(Tygh::$app['addons.maxma_sync.locks']);
+        }
+    }
+
+    public function testQueueDiscardsStaffJobsAndHoldsLegacyReturn(): void
+    {
+        $repo = $this->createMock(QueueRepository::class);
+        $repo->method('claim')->willReturn(true);
+        $repo->method('getPending')->willReturn([
+            ['id' => 1, 'entity_id' => 10, 'type' => 'newClient', 'payload' => '{"client":{"phoneNumber":"+79990000000"}}'],
+            ['id' => 2, 'entity_id' => 11, 'type' => 'applyReturn', 'payload' => '{"id":11,"purchaseId":20}'],
+        ]);
+        $repo->method('latestStatus')->willReturn('done');
+        $repo->expects(self::exactly(2))->method('updateStatus')->withConsecutive([1, 'superseded'], [2, 'error']);
+        $client = $this->createMock(MaxmaClient::class);
+        $client->expects(self::never())->method('newClient');
+        $client->expects(self::never())->method('applyReturn');
+        $users = $this->createMock(UserRepository::class);
+        $users->method('isCustomer')->with(10)->willReturn(false);
+        $this->expectExceptionMessage('maxma_sync.queue_failed');
+        (new QueueService([], $this->queueLocks(), $client, $repo, $this->createMock(MaxmaLogger::class), $users))->processQueue();
+    }
+
+    public function testAlreadyProcessedReturnStaysInErrorForReconciliation(): void
+    {
+        $repo = $this->createMock(QueueRepository::class);
+        $repo->method('claim')->willReturn(true);
+        $payload = ['returnId' => 2, 'transactionId' => 'cscart-rma-123', 'purchaseId' => 120];
+        $repo->method('getPending')->willReturn([
+            ['id' => 505, 'type' => 'applyReturn', 'payload' => json_encode($payload)],
+        ]);
+        $repo->method('latestStatus')->willReturn('done');
+        $repo->expects(self::once())->method('updateStatus')->with(505, 'error');
+        $client = $this->createMock(MaxmaClient::class);
+        $client->expects(self::once())->method('applyReturn')->with($payload)
+            ->willThrowException(new ProcessingException('duplicate transaction', ProcessingException::ERR_ALREADY_PROCESSED));
+        $this->expectExceptionMessage('maxma_sync.queue_failed');
+        (new QueueService([], $this->queueLocks(), $client, $repo, $this->createMock(MaxmaLogger::class)))->processQueue();
+    }
+
     public function testQueueReportsTransportFailureAndContinuesAfterDuplicatePhone(): void
     {
         $repo = $this->createMock(QueueRepository::class);
@@ -38,7 +105,9 @@ final class QueueAndBalanceTest extends TestCase
         $client->method('newClient')->willThrowException(new ProcessingException('duplicate', ProcessingException::ERR_DUPLICATING_PHONE));
         $client->expects(self::exactly(2))->method('updateClient')->willReturn(new stdClass());
         $client->method('setOrder')->willThrowException(new TransportException('timeout'));
-        $queue = new QueueService([], $this->queueLocks(), $client, $repo, $this->createMock(MaxmaLogger::class));
+        $users = $this->createMock(UserRepository::class);
+        $users->method('isCustomer')->willReturn(true);
+        $queue = new QueueService([], $this->queueLocks(), $client, $repo, $this->createMock(MaxmaLogger::class), $users);
 
         try {
             $queue->processQueue();

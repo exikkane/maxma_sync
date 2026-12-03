@@ -6,6 +6,11 @@
 
 namespace Tygh;
 
+final class Tygh
+{
+    public static array $app = [];
+}
+
 final class Registry
 {
     private static array $data = [];

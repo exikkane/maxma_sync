@@ -137,7 +137,7 @@ class QueueRepository
     }
 
     /**
-     * Check both current and legacy queue keys against the stable MAXMA transaction ID.
+     * Match the local RMA and original order in both current and legacy jobs.
      */
     public function hasReturn(int $return_id, int $order_id, ?string $status = null): bool
     {
@@ -149,7 +149,32 @@ class QueueRepository
         );
         foreach ($payloads as $json) {
             $payload = json_decode((string) $json, true);
-            if (is_array($payload) && (string) ($payload['id'] ?? '') === (string) $return_id) {
+            if (is_array($payload)
+                && (string) ($payload['returnId'] ?? $payload['id'] ?? '') === (string) $return_id
+                && (string) ($payload['purchaseId'] ?? '') === (string) $order_id
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Match an existing profile creation for the same phone.
+     *
+     * @param list<string> $statuses
+     */
+    public function hasClientCreation(int $user_id, string $phone, array $statuses): bool
+    {
+        $jobs = db_get_fields(
+            'SELECT payload FROM ?:maxma_queue WHERE entity_id = ?i AND type = ?s AND status IN (?a)',
+            $user_id,
+            RequestTypes::NEW_CLIENT,
+            $statuses
+        );
+        foreach ($jobs as $job) {
+            $payload = json_decode((string) $job, true);
+            if (is_array($payload) && trim((string) ($payload['client']['phoneNumber'] ?? '')) === $phone) {
                 return true;
             }
         }
